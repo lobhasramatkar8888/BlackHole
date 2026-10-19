@@ -3,6 +3,24 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {
+    REFERENCE_RS,
+    getGravitationalParameter as calculateGravitationalParameter,
+    getISCORadius as calculateISCORadius,
+    getKerrErgosphereRadius,
+    getKerrConservedQuantities,
+    getKerrCircularOrbit,
+    advanceKerrGeodesic,
+    getKerrHorizonRadius,
+    getKerrPhotonOrbitRadius,
+    getKerrProgradeAngularSpeed,
+    getKerrShadowRadius,
+    getSchwarzschildCircularOrbit,
+    advanceSchwarzschildGeodesic,
+    getSchwarzschildConservedQuantities,
+    getSchwarzschildRadius,
+    getSpawnRadiusRange
+} from './physics.mjs';
 
 const SCIENCE_DATA = {
     'event-horizon': {
@@ -96,23 +114,27 @@ const state = {
 };
 
 function getRs() {
-    // Schwarzschild radius scales proportionally with mass
-    return 2.12 * (state.mass / 12.4);
+    return getSchwarzschildRadius(state.mass);
 }
 
-const REFERENCE_RS = 2.12;
-const REFERENCE_GM = 28.0;
-const DISK_INNER_RS = 3.6 / REFERENCE_RS;
+function getHorizonRadius() {
+    return getKerrHorizonRadius(state.mass, state.spinParam);
+}
+
 const DISK_OUTER_RS = 14.5 / REFERENCE_RS;
 const JET_MAX_HEIGHT_RS = 20.0 / REFERENCE_RS;
 const GRID_MAX_RADIUS_RS = 22.0 / REFERENCE_RS;
 
 function getGravitationalParameter() {
-    return REFERENCE_GM * (state.mass / 12.4);
+    return calculateGravitationalParameter(state.mass);
+}
+
+function getISCORadius() {
+    return calculateISCORadius(state.mass, state.spinParam);
 }
 
 function updateZoomLimits() {
-    controls.minDistance = Math.max(5.5, getRs() * 2.2);
+    controls.minDistance = Math.max(5.5, getHorizonRadius() * 2.2);
 }
 
 function preserveMassFraming(previousRs) {
@@ -151,15 +173,29 @@ function createRadialGlowTexture(innerColor, midColor, outerColor) {
 const particleTexture = createRadialGlowTexture('rgba(255, 255, 255, 1.0)', 'rgba(255, 180, 90, 0.55)', 'rgba(255, 80, 20, 0.0)');
 const jetParticleTexture = createRadialGlowTexture('rgba(255, 255, 255, 1.0)', 'rgba(130, 180, 255, 0.65)', 'rgba(100, 60, 255, 0.0)');
 
-let lensedEinsteinRing = null;
+let shadowLensingMesh = null;
 
 function createBlackHole() {
     const Rs = getRs();
-    const photonSphereRadius = Rs * 1.5;
+    const horizonRadius = getHorizonRadius();
+    const photonSphereRadius = getKerrPhotonOrbitRadius(state.mass, state.spinParam);
 
-    const horizonGeo = new THREE.SphereGeometry(Rs, 64, 64);
+    const horizonGeo = new THREE.SphereGeometry(horizonRadius, 64, 64);
     const horizonMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
     holeGroup.add(new THREE.Mesh(horizonGeo, horizonMat));
+
+    const ergosphereRadius = getKerrErgosphereRadius(state.mass, state.spinParam);
+    const ergosphereGeo = new THREE.TorusGeometry(ergosphereRadius, 0.035, 16, 128);
+    const ergosphereMat = new THREE.MeshBasicMaterial({
+        color: 0x7b9eff,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    });
+    const ergosphere = new THREE.Mesh(ergosphereGeo, ergosphereMat);
+    ergosphere.rotation.x = Math.PI / 2;
+    holeGroup.add(ergosphere);
 
     const shadowHaloGeo = new THREE.SphereGeometry(Rs * 1.04, 48, 48);
     const shadowHaloMat = new THREE.MeshBasicMaterial({
@@ -179,17 +215,215 @@ function createBlackHole() {
     photonHalo.rotation.x = Math.PI / 2;
     holeGroup.add(photonHalo);
 
-    const lensingGroup = new THREE.Group();
-    const innerLensedGeo = new THREE.RingGeometry(Rs * 1.08, Rs * 1.38, 96);
-    const innerLensedMat = new THREE.MeshBasicMaterial({ color: 0xffae52, side: THREE.DoubleSide, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false });
-    lensingGroup.add(new THREE.Mesh(innerLensedGeo, innerLensedMat));
+    const shadowMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+            shadowRadius: { value: getKerrShadowRadius(state.mass, state.spinParam) },
+            photonRadius: { value: photonSphereRadius },
+            horizonRadius: { value: horizonRadius },
+            diskInnerRadius: { value: getISCORadius() },
+            diskOuterRadius: { value: getRs() * DISK_OUTER_RS },
+            spin: { value: state.spinParam },
+            time: { value: 0 }
+        },
+        vertexShader: `
+            varying vec2 vUv;
+            varying vec3 vWorldPosition;
+            void main() {
+                vUv = uv;
+                vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+                vWorldPosition = worldPosition.xyz;
+                gl_Position = projectionMatrix * viewMatrix * worldPosition;
+            }
+        `,
+        fragmentShader: `
+            uniform float shadowRadius;
+            uniform float photonRadius;
+            uniform float horizonRadius;
+            uniform float diskInnerRadius;
+            uniform float diskOuterRadius;
+            uniform float spin;
+            uniform float time;
+            varying vec2 vUv;
+            varying vec3 vWorldPosition;
 
-    const outerEinsteinGeo = new THREE.RingGeometry(photonSphereRadius * 0.96, photonSphereRadius * 1.08, 96);
-    const outerEinsteinMat = new THREE.MeshBasicMaterial({ color: 0xffe0a3, side: THREE.DoubleSide, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false });
-    lensingGroup.add(new THREE.Mesh(outerEinsteinGeo, outerEinsteinMat));
+            void main() {
+                vec3 rayPosition = cameraPosition;
+                vec3 rayDirection = normalize(vWorldPosition - cameraPosition);
+                float geometricMass = horizonRadius * 0.5;
+                float spinLength = spin * geometricMass;
+                float rayEnergy = 1.0;
+                vec3 initialAngularMomentum = cross(rayPosition, rayDirection);
+                float angularMomentum = initialAngularMomentum.y;
+                float totalAngularMomentumSquared = dot(initialAngularMomentum,
+                    initialAngularMomentum);
+                float carterConstant = max(
+                    totalAngularMomentumSquared - angularMomentum * angularMomentum,
+                    0.0
+                );
+                float radialDirection = dot(rayPosition, rayDirection) >= 0.0
+                    ? -1.0
+                    : 1.0;
+                float polarDirection = rayDirection.y >= 0.0 ? 1.0 : -1.0;
+                float baseStepSize = photonRadius * 0.1;
+                float minimumRadius = 1e6;
+                float diskRadiance = 0.0;
+                float diskCrossings = 0.0;
+                bool captured = false;
 
-    lensedEinsteinRing = lensingGroup;
-    holeGroup.add(lensingGroup);
+                for (int i = 0; i < 72; i++) {
+                    float radius = length(rayPosition);
+                    float theta = acos(clamp(rayPosition.y /
+                        max(radius, 0.001), -1.0, 1.0));
+                    float sinTheta = max(sin(theta), 0.001);
+                    float cosTheta = cos(theta);
+                    float radiusSquared = radius * radius;
+                    float delta = max(
+                        radiusSquared - 2.0 * geometricMass * radius +
+                        spinLength * spinLength,
+                        0.0001
+                    );
+                    float sigma = radiusSquared +
+                        spinLength * spinLength * cosTheta * cosTheta;
+                    float radialMomentum = rayEnergy *
+                        (radiusSquared + spinLength * spinLength) -
+                        spinLength * angularMomentum;
+                    float radialPotential = radialMomentum * radialMomentum -
+                        delta * (
+                            (angularMomentum - spinLength * rayEnergy) *
+                            (angularMomentum - spinLength * rayEnergy) +
+                            carterConstant
+                        );
+                    float polarPotential = carterConstant -
+                        cosTheta * cosTheta * (
+                            spinLength * spinLength * rayEnergy * rayEnergy +
+                            angularMomentum * angularMomentum /
+                            max(sinTheta * sinTheta, 0.0001)
+                        );
+                    minimumRadius = min(minimumRadius, radius);
+                    if (radius <= horizonRadius) {
+                        captured = true;
+                        break;
+                    }
+
+                    float potentialScale = clamp(
+                        sqrt(abs(radialPotential)) /
+                        max(radiusSquared, 0.001),
+                        0.08,
+                        1.0
+                    );
+                    float nearHorizonScale = smoothstep(
+                        horizonRadius,
+                        horizonRadius * 3.0,
+                        radius
+                    );
+                    float stepSize = baseStepSize * mix(
+                        0.22,
+                        1.0,
+                        potentialScale * nearHorizonScale
+                    );
+                    float radialRate = radialDirection *
+                        sqrt(max(radialPotential, 0.0)) / sigma;
+                    float polarRate = polarDirection *
+                        sqrt(max(polarPotential, 0.0)) / sigma;
+                    float azimuthRate = (
+                        angularMomentum / max(sinTheta * sinTheta, 0.0001) -
+                        spinLength * rayEnergy +
+                        spinLength * radialMomentum / delta
+                    ) / sigma;
+                    float timeRate = (
+                        spinLength * (
+                            angularMomentum -
+                            spinLength * rayEnergy * sinTheta * sinTheta
+                        ) +
+                        (radiusSquared + spinLength * spinLength) *
+                        radialMomentum / delta
+                    ) / sigma;
+                    float cylindricalRadius = max(
+                        length(rayPosition.xz),
+                        0.001
+                    );
+                    vec3 radialBasis = rayPosition / max(radius, 0.001);
+                    vec3 polarBasis = normalize(vec3(
+                        cosTheta * rayPosition.x / cylindricalRadius,
+                        -sinTheta,
+                        cosTheta * rayPosition.z / cylindricalRadius
+                    ));
+                    vec3 tangentBasis = vec3(
+                        -rayPosition.z / cylindricalRadius,
+                        0.0,
+                        rayPosition.x / cylindricalRadius
+                    );
+                    rayDirection = normalize(
+                        radialBasis * radialRate +
+                        polarBasis * polarRate +
+                        tangentBasis * azimuthRate
+                    );
+
+                    float nextY = rayPosition.y + rayDirection.y * stepSize;
+                    bool crossedDisk = rayPosition.y * nextY <= 0.0;
+                    if (crossedDisk && radius > diskInnerRadius &&
+                        radius < diskOuterRadius) {
+                        float radialFade = 1.0 -
+                            smoothstep(diskInnerRadius, diskOuterRadius, radius);
+                        float orbitalSpeed = min(
+                            radius * sqrt((0.5 * horizonRadius) /
+                                max(radius * radius * radius, 0.001)),
+                            0.92
+                        );
+                        vec3 diskTangent = normalize(vec3(
+                            -rayPosition.z, 0.0, rayPosition.x
+                        ));
+                        float approach = dot(diskTangent, rayDirection);
+                        float lapse = sqrt(max(
+                            1.0 - horizonRadius / max(radius, horizonRadius * 1.001),
+                            0.08
+                        ));
+                        float doppler = sqrt(max(
+                            (1.0 + orbitalSpeed * approach) /
+                            (1.0 - orbitalSpeed * approach),
+                            0.08
+                        ));
+                        float transfer = lapse * doppler;
+                        diskRadiance += radialFade * transfer * transfer *
+                            (0.18 / (1.0 + diskCrossings * 0.35));
+                        diskCrossings += 1.0;
+                    }
+                    rayPosition += rayDirection * stepSize;
+                    if (radialPotential < 0.0) {
+                        radialDirection *= -1.0;
+                    }
+                    if (polarPotential < 0.0) {
+                        polarDirection *= -1.0;
+                    }
+                }
+
+                float ringDistance = abs(minimumRadius - photonRadius);
+                float photonGlow = exp(-ringDistance * ringDistance * 14.0);
+                float asymmetry = 0.68 + 0.32 *
+                    (0.5 + rayDirection.x * 0.5);
+                vec3 glowColor = mix(
+                    vec3(1.0, 0.24, 0.035),
+                    vec3(1.0, 0.9, 0.5),
+                    asymmetry
+                );
+                float accretionGlow = diskRadiance * (1.0 + asymmetry);
+                if (captured || minimumRadius < shadowRadius) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 0.96);
+                } else {
+                    float alpha = min(photonGlow * 0.42 + accretionGlow, 0.72);
+                    gl_FragColor = vec4(glowColor * (photonGlow + accretionGlow), alpha);
+                }
+            }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+    });
+    const shadowGeometry = new THREE.PlaneGeometry(photonSphereRadius * 2.5, photonSphereRadius * 2.5);
+    shadowLensingMesh = new THREE.Mesh(shadowGeometry, shadowMaterial);
+    shadowLensingMesh.position.set(0, 0, photonSphereRadius * 0.02);
+    shadowLensingMesh.userData.shaderMaterial = shadowMaterial;
+    holeGroup.add(shadowLensingMesh);
 }
 
 let diskGeometryRef = null;
@@ -200,7 +434,7 @@ let diskHeights = null;
 
 function createAccretionDisk() {
     const particleCount = 14000;
-    const innerRadius = getRs() * DISK_INNER_RS;
+    const innerRadius = getISCORadius();
     const outerRadius = getRs() * DISK_OUTER_RS;
 
     const positions = new Float32Array(particleCount * 3);
@@ -263,17 +497,30 @@ function applyDopplerBeaming(rotationAngle) {
     const colAttr = diskGeometryRef.attributes.color;
     const colArray = colAttr.array;
     const count = diskAngles.length;
+    const horizonRadius = getHorizonRadius();
 
     for (let i = 0; i < count; i++) {
         const idx = i * 3;
         const currentAngle = diskAngles[i] - rotationAngle;
         const approachFactor = Math.cos(currentAngle);
-        const speedWeight = Math.min(4.5 / diskRadii[i], 1.0);
-        const boost = 1.0 + approachFactor * 0.48 * speedWeight;
+        const radius = diskRadii[i];
+        const orbitalSpeed = Math.min(
+            radius * getKerrProgradeAngularSpeed(state.mass, state.spinParam, radius),
+            0.92
+        );
+        const gravitationalRedshift = Math.sqrt(
+            Math.max(1 - horizonRadius / Math.max(radius, horizonRadius * 1.001), 0.08)
+        );
+        const dopplerFactor = Math.sqrt(
+            Math.max((1 + orbitalSpeed * approachFactor) /
+                (1 - orbitalSpeed * approachFactor), 0.08)
+        );
+        const boost = dopplerFactor * (0.45 + 0.55 * gravitationalRedshift);
+        const redshiftedBlue = diskBaseColors[idx + 2] * gravitationalRedshift * 0.82;
 
         colArray[idx] = Math.min(diskBaseColors[idx] * boost * 1.15, 1.0);
         colArray[idx + 1] = Math.min(diskBaseColors[idx + 1] * Math.pow(boost, 1.25), 1.0);
-        colArray[idx + 2] = Math.min(diskBaseColors[idx + 2] * Math.pow(boost, 1.8) + (approachFactor > 0 ? approachFactor * 0.18 * speedWeight : 0), 1.0);
+        colArray[idx + 2] = Math.min(redshiftedBlue * Math.pow(boost, 1.8), 1.0);
     }
 
     colAttr.needsUpdate = true;
@@ -283,15 +530,12 @@ function updateAccretionDisk(delta) {
     if (!diskGeometryRef || !diskAngles || !diskRadii || !diskHeights) return;
 
     const positions = diskGeometryRef.attributes.position.array;
-    const gravitationalParameter = getGravitationalParameter();
-    const referenceRadius = REFERENCE_RS * DISK_INNER_RS;
-
     for (let i = 0; i < diskAngles.length; i++) {
         const radius = diskRadii[i];
-        const angularSpeed = 0.48 * Math.sqrt(
-            (gravitationalParameter / Math.pow(radius, 3)) /
-            (REFERENCE_GM / Math.pow(referenceRadius, 3))
-        );
+        const referenceAngularSpeed = getKerrProgradeAngularSpeed(12.4, 0, REFERENCE_RS * 3);
+        const angularSpeed = 0.48 *
+            getKerrProgradeAngularSpeed(state.mass, state.spinParam, radius) /
+            referenceAngularSpeed;
         diskAngles[i] += angularSpeed * delta * state.spinSpeed;
 
         const idx = i * 3;
@@ -533,7 +777,7 @@ function createScienceMarkers() {
     const Rs = getRs();
     const markerConfigs = [
         { id: 'event-horizon', position: new THREE.Vector3(0, Rs * 1.06, 0), color: 0xff9138 },
-        { id: 'photon-sphere', position: new THREE.Vector3(Rs * 1.5, 0.35, 0.4), color: 0xffc46b },
+        { id: 'photon-sphere', position: new THREE.Vector3(getKerrPhotonOrbitRadius(state.mass, state.spinParam), 0.35, 0.4), color: 0xffc46b },
         { id: 'accretion-disk', position: new THREE.Vector3(-6.8 * (Rs / REFERENCE_RS), 0.45 * (Rs / REFERENCE_RS), 3.2 * (Rs / REFERENCE_RS)), color: 0xff5733 },
         { id: 'relativistic-jets', position: new THREE.Vector3(-0.65, Rs * 4.0, 0), color: 0x7b9eff }
     ];
@@ -571,6 +815,7 @@ function rebuildBlackHoleScene() {
     holeGroup.clear();
     diskGroup.clear();
     jetsGroup.clear();
+    updateZoomLimits();
     createBlackHole();
     createAccretionDisk();
     createRelativisticJets();
@@ -618,19 +863,19 @@ const maxTrailPoints = 90;
 
 function spawnTestParticle() {
     const Rs = getRs();
-    const minimumSpawnRadius = Math.max(5.5, Rs * 2.75);
-    const maximumSpawnRadius = Math.max(minimumSpawnRadius + 7.0, Rs * 6.0);
+    const spawnRange = getSpawnRadiusRange(state.mass, state.spinParam);
+    const minimumSpawnRadius = spawnRange.minimum;
+    const maximumSpawnRadius = spawnRange.maximum;
     const r = minimumSpawnRadius + Math.random() * (maximumSpawnRadius - minimumSpawnRadius);
     const angle = Math.random() * Math.PI * 2;
     const pos = new THREE.Vector3(Math.cos(angle) * r, (Math.random() - 0.5) * 0.8, Math.sin(angle) * r);
-    const GM = getGravitationalParameter();
-    const circularSpeed = Math.sqrt(GM / r);
+    const circularOrbit = getSchwarzschildCircularOrbit(state.mass, r);
+    const circularSpeed = circularOrbit.coordinateSpeed;
     const eccentricityFactor = 0.78 + Math.random() * 0.28;
     const tangent = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
     const vel = tangent.multiplyScalar(circularSpeed * eccentricityFactor);
-
     const sphereGeo = new THREE.SphereGeometry(0.16, 16, 16);
-    const sphereMat = new THREE.MeshBasicMaterial({ color: 0x52f296 });
+    const sphereMat = new THREE.MeshBasicMaterial({ color: 0x52f296, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(sphereGeo, sphereMat);
     mesh.position.copy(pos);
     sandboxGroup.add(mesh);
@@ -645,7 +890,60 @@ function spawnTestParticle() {
     const trailLine = new THREE.Line(trailGeo, trailMat);
     sandboxGroup.add(trailLine);
 
-    testParticles.push({ mesh, trailLine, pos, vel, age: 0 });
+    const radius = pos.length();
+    const initialAngularVelocity = (vel.z * pos.x - vel.x * pos.z) /
+        Math.max(radius * radius, 1e-6);
+    const initialRadialVelocity = (pos.x * vel.x + pos.z * vel.z) /
+        Math.max(radius, 1e-6);
+    const lapse = Math.max(1 - Rs / radius, 1e-4);
+    const timeVelocity = Math.sqrt(
+        (1 + initialRadialVelocity * initialRadialVelocity / lapse +
+            radius * radius * initialAngularVelocity * initialAngularVelocity) / lapse
+    );
+
+    const geodesic = {
+        radius,
+        theta: Math.PI / 2 - Math.asin(Math.max(-0.95, Math.min(0.95, pos.y / radius))),
+        angle: Math.atan2(pos.z, pos.x),
+        radialVelocity: initialRadialVelocity * timeVelocity,
+        angularVelocity: initialAngularVelocity * timeVelocity,
+        timeVelocity,
+        polarVelocity: 0,
+        radialDirection: initialRadialVelocity >= 0 ? 1 : -1
+    };
+    const initialConserved = getSchwarzschildConservedQuantities(state.mass, geodesic);
+    geodesic.energy = initialConserved.energy;
+    geodesic.angularMomentum = initialConserved.angularMomentum;
+    const kerrOrbit = state.spinParam > 0.001
+        ? getKerrCircularOrbit(state.mass, state.spinParam, radius)
+        : null;
+    if (kerrOrbit) {
+        geodesic.radialVelocity = 0;
+        geodesic.angularVelocity = kerrOrbit.angularVelocity;
+        geodesic.timeVelocity = kerrOrbit.timeVelocity;
+        geodesic.polarVelocity = 0;
+        geodesic.energy = kerrOrbit.energy;
+        geodesic.angularMomentum = kerrOrbit.angularMomentum;
+        geodesic.carterConstant = Math.abs(pos.y) > 0.01
+            ? Math.pow(pos.y * kerrOrbit.angularMomentum / radius, 2)
+            : 0;
+        geodesic.polarDirection = pos.y >= 0 ? -1 : 1;
+    }
+
+    testParticles.push({
+        mesh,
+        trailLine,
+        pos,
+        vel,
+        age: 0,
+        initialEnergy: kerrOrbit ? kerrOrbit.energy : initialConserved.energy,
+        initialAngularMomentum: kerrOrbit
+            ? kerrOrbit.angularMomentum
+            : initialConserved.angularMomentum,
+        isKerr: state.spinParam > 0.001,
+        geodesic,
+        baseColor: new THREE.Color(0x52f296)
+    });
 }
 
 function removeTestParticle(index) {
@@ -659,33 +957,102 @@ function removeTestParticle(index) {
     testParticles.splice(index, 1);
 }
 
+function updateParticleDiagnostics() {
+    const particle = testParticles[0];
+    if (!particle) {
+        return {
+            speed: '--',
+            energy: '--',
+            angularMomentum: '--',
+            energyDrift: '--',
+            radialMotion: '--',
+            orbitStatus: '--'
+        };
+    }
+
+    const conserved = particle.isKerr
+        ? getKerrConservedQuantities(particle.geodesic)
+        : getSchwarzschildConservedQuantities(state.mass, particle.geodesic);
+    const energy = conserved.energy;
+    const angularMomentum = conserved.angularMomentum;
+    const energyDrift = Math.abs(particle.initialEnergy) > 1e-6
+        ? ((energy - particle.initialEnergy) / Math.abs(particle.initialEnergy)) * 100
+        : 0;
+    const radialVelocity = particle.geodesic.radialVelocity;
+    const radialMotion = Math.abs(radialVelocity) < 1e-4
+        ? 'TURNING'
+        : radialVelocity < 0 ? 'INWARD' : 'OUTWARD';
+    const orbitStatus = energy < 1
+        ? 'BOUND'
+        : 'ESCAPING';
+
+    return {
+        speed: particle.vel.length().toFixed(2),
+        energy: energy.toFixed(2),
+        angularMomentum: angularMomentum.toFixed(2),
+        energyDrift: `${energyDrift >= 0 ? '+' : ''}${energyDrift.toFixed(1)}%`,
+        radialMotion,
+        orbitStatus
+    };
+}
+
 function updateTestParticles(delta) {
     const dt = Math.min(delta, 0.05) * Math.max(state.spinSpeed, 0.35);
-    const GM = getGravitationalParameter();
     const Rs = getRs();
 
     for (let i = testParticles.length - 1; i >= 0; i--) {
         const p = testParticles[i];
         p.age += dt;
-        if (p.pos.length() <= Rs || p.pos.length() > 55 || p.age > 35) {
+        if (p.pos.length() <= getHorizonRadius() || p.pos.length() > 55 || p.age > 35) {
             removeTestParticle(i);
             continue;
         }
 
-        const effectiveR = Math.max(p.pos.length() - Rs * 0.65, 0.8);
-        const initialAcceleration = p.pos.clone().normalize().multiplyScalar(-GM / (effectiveR * effectiveR));
-        p.vel.addScaledVector(initialAcceleration, dt * 0.5);
-        p.pos.addScaledVector(p.vel, dt);
+        const properTimeStep = dt / Math.max(p.geodesic.timeVelocity, 1);
+        p.geodesic = p.isKerr
+            ? advanceKerrGeodesic(
+                state.mass,
+                state.spinParam,
+                p.geodesic,
+                properTimeStep
+            )
+            : advanceSchwarzschildGeodesic(
+                state.mass,
+                p.geodesic,
+                properTimeStep
+            );
 
-        if (p.pos.length() <= Rs || p.pos.length() > 55) {
+        if (p.geodesic.radius <= getHorizonRadius() || p.geodesic.radius > 55) {
             removeTestParticle(i);
             continue;
         }
 
-        const nextEffectiveR = Math.max(p.pos.length() - Rs * 0.65, 0.8);
-        const finalAcceleration = p.pos.clone().normalize().multiplyScalar(-GM / (nextEffectiveR * nextEffectiveR));
-        p.vel.addScaledVector(finalAcceleration, dt * 0.5);
+        p.pos.set(
+            Math.sin(p.geodesic.theta) * Math.cos(p.geodesic.angle) *
+                p.geodesic.radius,
+            Math.cos(p.geodesic.theta) * p.geodesic.radius,
+            Math.sin(p.geodesic.theta) * Math.sin(p.geodesic.angle) *
+                p.geodesic.radius
+        );
+        const sinTheta = Math.sin(p.geodesic.theta);
+        const cosTheta = Math.cos(p.geodesic.theta);
+        const sinAngle = Math.sin(p.geodesic.angle);
+        const cosAngle = Math.cos(p.geodesic.angle);
+        const radialVelocity = p.geodesic.radialVelocity;
+        const polarVelocity = p.geodesic.polarVelocity || 0;
+        const angularVelocity = p.geodesic.angularVelocity;
+        p.vel.set(
+            sinTheta * cosAngle * radialVelocity +
+                p.geodesic.radius * cosTheta * cosAngle * polarVelocity -
+                p.geodesic.radius * sinTheta * sinAngle * angularVelocity,
+            cosTheta * radialVelocity -
+                p.geodesic.radius * sinTheta * polarVelocity,
+            sinTheta * sinAngle * radialVelocity +
+                p.geodesic.radius * cosTheta * sinAngle * polarVelocity +
+                p.geodesic.radius * sinTheta * cosAngle * angularVelocity
+        );
         p.mesh.position.copy(p.pos);
+        updateParticleRedshift(p, getHorizonRadius());
 
         const arr = p.trailLine.geometry.attributes.position.array;
         for (let k = maxTrailPoints - 1; k > 0; k--) {
@@ -693,9 +1060,21 @@ function updateTestParticles(delta) {
             arr[k * 3 + 1] = arr[(k - 1) * 3 + 1];
             arr[k * 3 + 2] = arr[(k - 1) * 3 + 2];
         }
+
         arr[0] = p.pos.x; arr[1] = p.pos.y; arr[2] = p.pos.z;
         p.trailLine.geometry.attributes.position.needsUpdate = true;
     }
+}
+
+function updateParticleRedshift(particle, Rs) {
+    const radiusRatio = THREE.MathUtils.clamp(Rs / particle.pos.length(), 0, 0.98);
+    const redshiftFactor = Math.sqrt(1 - radiusRatio);
+    const red = 1;
+    const green = 0.32 + redshiftFactor * 0.68;
+    const blue = 0.16 + redshiftFactor * 0.68;
+    particle.mesh.material.color.setRGB(red, green, blue);
+    particle.mesh.material.opacity = THREE.MathUtils.clamp(0.18 + redshiftFactor * 0.82, 0.18, 1);
+    particle.trailLine.material.opacity = THREE.MathUtils.clamp(0.12 + redshiftFactor * 0.53, 0.12, 0.65);
 }
 
 // UI & Raycasting Controllers
@@ -821,6 +1200,9 @@ spinParamSlider.addEventListener('input', (e) => {
     state.spinParam = parseFloat(e.target.value);
     spinParamDisplay.textContent = `${state.spinParam.toFixed(2)} a*`;
     telemetrySpin.textContent = state.spinParam.toFixed(2);
+    for (let i = testParticles.length - 1; i >= 0; i--) {
+        if (testParticles[i].pos.length() <= getHorizonRadius()) removeTestParticle(i);
+    }
     rebuildBlackHoleScene();
 });
 
@@ -851,7 +1233,29 @@ let frameCount = 0;
 let fpsAccumulator = 0;
 const fpsCounterEl = document.getElementById('fps-counter');
 const testParticleCountEl = document.getElementById('test-particle-count');
+const particleSpeedEl = document.getElementById('particle-speed');
+const particleEnergyEl = document.getElementById('particle-energy');
+const particleAngularMomentumEl = document.getElementById('particle-angular-momentum');
+const particleEnergyDriftEl = document.getElementById('particle-energy-drift');
+const particleRadialMotionEl = document.getElementById('particle-radial-motion');
+const particleOrbitStatusEl = document.getElementById('particle-orbit-status');
 const telemetryDilation = document.getElementById('telemetry-dilation');
+const telemetryISCO = document.getElementById('telemetry-isco');
+const telemetryPanel = document.querySelector('.telemetry-panel');
+
+function updateLegendPosition() {
+    if (!telemetryPanel) return;
+    document.documentElement.style.setProperty(
+        '--telemetry-bottom',
+        `${telemetryPanel.getBoundingClientRect().bottom}px`
+    );
+}
+
+window.addEventListener('resize', updateLegendPosition);
+if (telemetryPanel && 'ResizeObserver' in window) {
+    new ResizeObserver(updateLegendPosition).observe(telemetryPanel);
+}
+updateLegendPosition();
 
 function animate() {
     requestAnimationFrame(animate);
@@ -871,7 +1275,15 @@ function animate() {
     const Rs = getRs();
     const timeDilationFactor = Math.sqrt(Math.max(1.0 - Rs / Math.max(camDist, Rs * 1.01), 0.0001));
     telemetryDilation.textContent = timeDilationFactor.toFixed(3);
+    telemetryISCO.textContent = `${(getISCORadius() / getRs()).toFixed(2)} r₉`;
     testParticleCountEl.textContent = String(testParticles.length);
+    const diagnostics = updateParticleDiagnostics();
+    particleSpeedEl.textContent = diagnostics.speed;
+    particleEnergyEl.textContent = diagnostics.energy;
+    particleAngularMomentumEl.textContent = diagnostics.angularMomentum;
+    particleEnergyDriftEl.textContent = diagnostics.energyDrift;
+    particleRadialMotionEl.textContent = diagnostics.radialMotion;
+    particleOrbitStatusEl.textContent = diagnostics.orbitStatus;
 
     // Feature 4: Cinematic Tour Flight Modes handler
     if (state.cameraMode !== 'manual') {
@@ -907,7 +1319,10 @@ function animate() {
 
     updateGravitationalLensing();
 
-    if (lensedEinsteinRing) lensedEinsteinRing.quaternion.copy(camera.quaternion);
+    if (shadowLensingMesh) {
+        shadowLensingMesh.quaternion.copy(camera.quaternion);
+        shadowLensingMesh.userData.shaderMaterial.uniforms.time.value = elapsedTime;
+    }
 
     billboardRings.forEach((ring, idx) => {
         ring.quaternion.copy(camera.quaternion);
