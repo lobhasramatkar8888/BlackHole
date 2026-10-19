@@ -4,9 +4,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-// ============================================================================
-// SCIENTIFIC DATA DICTIONARY
-// ============================================================================
 const SCIENCE_DATA = {
     'event-horizon': {
         title: 'Event Horizon',
@@ -34,9 +31,6 @@ const SCIENCE_DATA = {
     }
 };
 
-// ============================================================================
-// SCENE, CAMERA, RENDERER & GROUPS SETUP
-// ============================================================================
 const container = document.getElementById('canvas-container');
 
 const scene = new THREE.Scene();
@@ -61,15 +55,10 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 container.appendChild(renderer.domElement);
 
-// ============================================================================
-// CINEMATIC BLOOM POST-PROCESSING (EffectComposer + UnrealBloomPass)
-// ============================================================================
 const renderScene = new RenderPass(scene, camera);
 const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.75,  // strength
-    0.4,   // radius
-    0.65   // threshold
+    0.75, 0.4, 0.65
 );
 const composer = new EffectComposer(renderer);
 composer.addPass(renderScene);
@@ -79,10 +68,9 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
 controls.minDistance = 5.5;
-controls.maxDistance = 65;
+controls.maxDistance = 120;
 controls.target.set(0, 0, 0);
 
-// Organized Scene Groups
 const holeGroup = new THREE.Group();
 const diskGroup = new THREE.Group();
 const jetsGroup = new THREE.Group();
@@ -97,119 +85,102 @@ scene.add(gridGroup);
 scene.add(markerGroup);
 scene.add(sandboxGroup);
 
-// Simulation State
+// Simulation State (Mass and Spin dynamically adjustable)
 const state = {
     isSpinning: true,
     spinSpeed: 1.0,
-    dopplerEnabled: true,
-    bloomEnabled: true
+    mass: 12.4,        // Solar masses
+    spinParam: 0.82,   // a*
+    lensingEnabled: true,
+    cameraMode: 'manual' // 'manual', 'orbit', 'photon', 'plunge'
 };
 
-// Shared soft radial glow texture generator
+function getRs() {
+    // Schwarzschild radius scales proportionally with mass
+    return 2.12 * (state.mass / 12.4);
+}
+
+const REFERENCE_RS = 2.12;
+const DISK_INNER_RS = 3.6 / REFERENCE_RS;
+const DISK_OUTER_RS = 14.5 / REFERENCE_RS;
+const JET_MAX_HEIGHT_RS = 20.0 / REFERENCE_RS;
+const GRID_MAX_RADIUS_RS = 22.0 / REFERENCE_RS;
+
+function updateZoomLimits() {
+    controls.minDistance = Math.max(5.5, getRs() * 2.2);
+}
+
+function preserveMassFraming(previousRs) {
+    if (state.cameraMode !== 'manual' || previousRs <= 0) return;
+
+    const cameraOffset = camera.position.clone().sub(controls.target);
+    const currentDistance = cameraOffset.length();
+    const distanceScale = getRs() / previousRs;
+    const nextDistance = THREE.MathUtils.clamp(
+        currentDistance * distanceScale,
+        controls.minDistance,
+        controls.maxDistance
+    );
+
+    camera.position.copy(controls.target).add(cameraOffset.normalize().multiplyScalar(nextDistance));
+    controls.update();
+}
+
 function createRadialGlowTexture(innerColor, midColor, outerColor) {
     const size = 256;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
-
-    const gradient = ctx.createRadialGradient(
-        size / 2, size / 2, 0,
-        size / 2, size / 2, size / 2
-    );
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
     gradient.addColorStop(0.0, innerColor);
     gradient.addColorStop(0.45, midColor);
     gradient.addColorStop(1.0, outerColor);
-
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, size, size);
-
     const texture = new THREE.CanvasTexture(canvas);
     texture.needsUpdate = true;
     return texture;
 }
 
-const particleTexture = createRadialGlowTexture(
-    'rgba(255, 255, 255, 1.0)',
-    'rgba(255, 180, 90, 0.55)',
-    'rgba(255, 80, 20, 0.0)'
-);
+const particleTexture = createRadialGlowTexture('rgba(255, 255, 255, 1.0)', 'rgba(255, 180, 90, 0.55)', 'rgba(255, 80, 20, 0.0)');
+const jetParticleTexture = createRadialGlowTexture('rgba(255, 255, 255, 1.0)', 'rgba(130, 180, 255, 0.65)', 'rgba(100, 60, 255, 0.0)');
 
-const jetParticleTexture = createRadialGlowTexture(
-    'rgba(255, 255, 255, 1.0)',
-    'rgba(130, 180, 255, 0.65)',
-    'rgba(100, 60, 255, 0.0)'
-);
-
-// ============================================================================
-// CORE SCENE CREATION FUNCTIONS
-// ============================================================================
 let lensedEinsteinRing = null;
 
 function createBlackHole() {
-    const eventHorizonRadius = 2.12; //[cite: 2, 3, 4]
-    const photonSphereRadius = eventHorizonRadius * 1.5; //[cite: 2, 3, 4]
+    const Rs = getRs();
+    const photonSphereRadius = Rs * 1.5;
 
-    const horizonGeo = new THREE.SphereGeometry(eventHorizonRadius, 64, 64);
+    const horizonGeo = new THREE.SphereGeometry(Rs, 64, 64);
     const horizonMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
     holeGroup.add(new THREE.Mesh(horizonGeo, horizonMat));
 
-    const shadowHaloGeo = new THREE.SphereGeometry(eventHorizonRadius * 1.04, 48, 48);
+    const shadowHaloGeo = new THREE.SphereGeometry(Rs * 1.04, 48, 48);
     const shadowHaloMat = new THREE.MeshBasicMaterial({
-        color: 0xff8c3b,
-        transparent: true,
-        opacity: 0.14,
-        side: THREE.BackSide,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+        color: 0xff8c3b, transparent: true, opacity: 0.14, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false
     });
     holeGroup.add(new THREE.Mesh(shadowHaloGeo, shadowHaloMat));
 
     const photonTorusGeo = new THREE.TorusGeometry(photonSphereRadius, 0.045, 24, 128);
-    const photonTorusMat = new THREE.MeshBasicMaterial({
-        color: 0xffc878,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-    });
+    const photonTorusMat = new THREE.MeshBasicMaterial({ color: 0xffc878, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false });
     const photonRing = new THREE.Mesh(photonTorusGeo, photonTorusMat);
     photonRing.rotation.x = Math.PI / 2;
     holeGroup.add(photonRing);
 
     const photonHaloGeo = new THREE.TorusGeometry(photonSphereRadius, 0.14, 16, 128);
-    const photonHaloMat = new THREE.MeshBasicMaterial({
-        color: 0xff9138,
-        transparent: true,
-        opacity: 0.28,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-    });
+    const photonHaloMat = new THREE.MeshBasicMaterial({ color: 0xff9138, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false });
     const photonHalo = new THREE.Mesh(photonHaloGeo, photonHaloMat);
     photonHalo.rotation.x = Math.PI / 2;
     holeGroup.add(photonHalo);
 
     const lensingGroup = new THREE.Group();
-    const innerLensedGeo = new THREE.RingGeometry(eventHorizonRadius * 1.08, eventHorizonRadius * 1.38, 96);
-    const innerLensedMat = new THREE.MeshBasicMaterial({
-        color: 0xffae52,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.26,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-    });
+    const innerLensedGeo = new THREE.RingGeometry(Rs * 1.08, Rs * 1.38, 96);
+    const innerLensedMat = new THREE.MeshBasicMaterial({ color: 0xffae52, side: THREE.DoubleSide, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false });
     lensingGroup.add(new THREE.Mesh(innerLensedGeo, innerLensedMat));
 
     const outerEinsteinGeo = new THREE.RingGeometry(photonSphereRadius * 0.96, photonSphereRadius * 1.08, 96);
-    const outerEinsteinMat = new THREE.MeshBasicMaterial({
-        color: 0xffe0a3,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.35,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-    });
+    const outerEinsteinMat = new THREE.MeshBasicMaterial({ color: 0xffe0a3, side: THREE.DoubleSide, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false });
     lensingGroup.add(new THREE.Mesh(outerEinsteinGeo, outerEinsteinMat));
 
     lensedEinsteinRing = lensingGroup;
@@ -223,8 +194,8 @@ let diskRadii = null;
 
 function createAccretionDisk() {
     const particleCount = 14000;
-    const innerRadius = 3.6;
-    const outerRadius = 14.5;
+    const innerRadius = getRs() * DISK_INNER_RS;
+    const outerRadius = getRs() * DISK_OUTER_RS;
 
     const positions = new Float32Array(particleCount * 3);
     const colors = new Float32Array(particleCount * 3);
@@ -259,7 +230,6 @@ function createAccretionDisk() {
         colors[i * 3] = particleColor.r;
         colors[i * 3 + 1] = particleColor.g;
         colors[i * 3 + 2] = particleColor.b;
-
         diskBaseColors[i * 3] = particleColor.r;
         diskBaseColors[i * 3 + 1] = particleColor.g;
         diskBaseColors[i * 3 + 2] = particleColor.b;
@@ -271,37 +241,15 @@ function createAccretionDisk() {
     diskGeometryRef = diskGeometry;
 
     const diskMaterial = new THREE.PointsMaterial({
-        size: 0.21,
-        map: particleTexture,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+        size: 0.21, map: particleTexture, vertexColors: true, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
     });
 
     const diskParticles = new THREE.Points(diskGeometry, diskMaterial);
     diskParticles.name = 'accretionParticles';
     diskGroup.add(diskParticles);
-
-    const ringGeo = new THREE.RingGeometry(innerRadius * 0.95, outerRadius * 0.92, 96, 1);
-    const ringMat = new THREE.MeshBasicMaterial({
-        color: 0xff6a1a,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.14,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-    });
-    const baseGlowRing = new THREE.Mesh(ringGeo, ringMat);
-    baseGlowRing.rotation.x = Math.PI / 2;
-    baseGlowRing.position.y = -0.05;
-    diskGroup.add(baseGlowRing);
-
     diskGroup.rotation.z = 0.08;
 }
 
-// Doppler Beaming Physics
 function applyDopplerBeaming(rotationAngle) {
     if (!diskGeometryRef || !diskBaseColors) return;
     const colAttr = diskGeometryRef.attributes.color;
@@ -310,13 +258,6 @@ function applyDopplerBeaming(rotationAngle) {
 
     for (let i = 0; i < count; i++) {
         const idx = i * 3;
-        if (!state.dopplerEnabled) {
-            colArray[idx] = diskBaseColors[idx];
-            colArray[idx + 1] = diskBaseColors[idx + 1];
-            colArray[idx + 2] = diskBaseColors[idx + 2];
-            continue;
-        }
-
         const currentAngle = diskAngles[i] - rotationAngle;
         const approachFactor = Math.cos(currentAngle);
         const speedWeight = Math.min(4.5 / diskRadii[i], 1.0);
@@ -334,8 +275,8 @@ let jetSpeeds = null;
 
 function createRelativisticJets() {
     const jetParticleCount = 4000;
-    const maxJetHeight = 20.0;
-    const minJetHeight = 2.15;
+    const maxJetHeight = getRs() * JET_MAX_HEIGHT_RS;
+    const minJetHeight = getRs() * 1.014;
 
     const positions = new Float32Array(jetParticleCount * 3);
     const colors = new Float32Array(jetParticleCount * 3);
@@ -356,15 +297,11 @@ function createRelativisticJets() {
         positions[i * 3] = Math.cos(angle) * r;
         positions[i * 3 + 1] = y;
         positions[i * 3 + 2] = Math.sin(angle) * r;
-
         jetSpeeds[i] = 8.0 + Math.random() * 10.0;
 
         const c = new THREE.Color();
-        if (heightNorm < 0.3) {
-            c.lerpColors(coreColor, midColor, heightNorm / 0.3);
-        } else {
-            c.lerpColors(midColor, tipColor, (heightNorm - 0.3) / 0.7);
-        }
+        if (heightNorm < 0.3) c.lerpColors(coreColor, midColor, heightNorm / 0.3);
+        else c.lerpColors(midColor, tipColor, (heightNorm - 0.3) / 0.7);
 
         const fade = 1.0 - Math.pow(heightNorm, 1.8) * 0.65;
         colors[i * 3] = c.r * fade;
@@ -378,13 +315,7 @@ function createRelativisticJets() {
     jetGeometryRef = jetGeo;
 
     const jetMat = new THREE.PointsMaterial({
-        size: 0.24,
-        map: jetParticleTexture,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.75,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+        size: 0.24, map: jetParticleTexture, vertexColors: true, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false
     });
 
     jetsGroup.add(new THREE.Points(jetGeo, jetMat));
@@ -393,17 +324,15 @@ function createRelativisticJets() {
 
 function updateRelativisticJets(delta, spinMultiplier) {
     if (!jetGeometryRef || !jetsGroup.visible) return;
-
     const posAttr = jetGeometryRef.attributes.position;
     const array = posAttr.array;
-    const minJetHeight = 2.15;
-    const maxJetHeight = 20.0;
+    const minJetHeight = getRs();
+    const maxJetHeight = getRs() * JET_MAX_HEIGHT_RS;
 
     for (let i = 0; i < jetSpeeds.length; i++) {
         const idx = i * 3;
         const currentY = array[idx + 1];
         const dir = currentY >= 0 ? 1 : -1;
-
         let nextAbsY = Math.abs(currentY) + jetSpeeds[i] * delta * Math.max(spinMultiplier, 0.25);
         const twistAngle = delta * 2.2 * dir * spinMultiplier;
         const x = array[idx];
@@ -422,22 +351,21 @@ function updateRelativisticJets(delta, spinMultiplier) {
             array[idx] *= expansion;
             array[idx + 2] *= expansion;
         }
-
         array[idx + 1] = dir * nextAbsY;
     }
     posAttr.needsUpdate = true;
 }
 
+let starfieldGeometryRef = null;
+let starfieldBasePositions = null;
+
 function createStarfield() {
     const starCount = 4500;
     const positions = new Float32Array(starCount * 3);
+    const basePositions = new Float32Array(starCount * 3);
     const colors = new Float32Array(starCount * 3);
     const coolPalette = [
-        new THREE.Color(0x9bb8ff),
-        new THREE.Color(0xbfd4ff),
-        new THREE.Color(0x8aa2d8),
-        new THREE.Color(0xd6e2ff),
-        new THREE.Color(0xa698d1)
+        new THREE.Color(0x9bb8ff), new THREE.Color(0xbfd4ff), new THREE.Color(0x8aa2d8), new THREE.Color(0xd6e2ff), new THREE.Color(0xa698d1)
     ];
 
     for (let i = 0; i < starCount; i++) {
@@ -445,13 +373,15 @@ function createStarfield() {
         const theta = Math.random() * Math.PI * 2;
         const phi = Math.acos(2 * Math.random() - 1);
 
-        positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
-        positions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
-        positions[i * 3 + 2] = radius * Math.cos(phi);
+        const x = radius * Math.sin(phi) * Math.cos(theta);
+        const y = radius * Math.sin(phi) * Math.sin(theta);
+        const z = radius * Math.cos(phi);
+
+        positions[i * 3] = x; positions[i * 3 + 1] = y; positions[i * 3 + 2] = z;
+        basePositions[i * 3] = x; basePositions[i * 3 + 1] = y; basePositions[i * 3 + 2] = z;
 
         const baseColor = coolPalette[Math.floor(Math.random() * coolPalette.length)];
         const dimFactor = 0.45 + Math.random() * 0.55;
-
         colors[i * 3] = baseColor.r * dimFactor;
         colors[i * 3 + 1] = baseColor.g * dimFactor;
         colors[i * 3 + 2] = baseColor.b * dimFactor;
@@ -460,30 +390,54 @@ function createStarfield() {
     const starGeometry = new THREE.BufferGeometry();
     starGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     starGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    starfieldGeometryRef = starGeometry;
+    starfieldBasePositions = basePositions;
 
-    const starMaterial = new THREE.PointsMaterial({
-        size: 0.45,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.75,
-        depthWrite: false
-    });
-
+    const starMaterial = new THREE.PointsMaterial({ size: 0.45, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false });
     scene.add(new THREE.Points(starGeometry, starMaterial));
 }
 
-/**
- * Spacetime Grid featuring Flamm's Paraboloid vertical dip 
- * + Kerr Lense-Thirring Frame-Dragging Azimuthal Vortex Twist
- */
+// Feature 2: Gravitational Lensing Starfield Distortion
+function updateGravitationalLensing() {
+    if (!starfieldGeometryRef || !starfieldBasePositions) return;
+    const posAttr = starfieldGeometryRef.attributes.position;
+    const posArr = posAttr.array;
+    const Rs = getRs();
+
+    for (let i = 0; i < starfieldBasePositions.length / 3; i++) {
+        const idx = i * 3;
+        const bx = starfieldBasePositions[idx];
+        const by = starfieldBasePositions[idx + 1];
+        const bz = starfieldBasePositions[idx + 2];
+
+        if (!state.lensingEnabled) {
+            posArr[idx] = bx; posArr[idx + 1] = by; posArr[idx + 2] = bz;
+            continue;
+        }
+
+        // Project star vector onto camera/plane to simulate deflection around the black hole center (0,0,0)
+        const distSq = bx * bx + by * by + bz * bz;
+        const dist = Math.sqrt(distSq);
+        // Einstein Ring bending deflection factor proportional to mass (Rs)
+        const deflection = (Rs * 6.5) / Math.max(dist, Rs * 1.1);
+
+        // Deflect stars outward away from center simulating gravitational light bending
+        const factor = 1.0 + deflection / dist;
+        posArr[idx] = bx * factor;
+        posArr[idx + 1] = by * factor;
+        posArr[idx + 2] = bz * factor;
+    }
+    posAttr.needsUpdate = true;
+}
+
 function createSpacetimeGrid() {
-    const minRadius = 2.15;
-    const maxRadius = 22.0;
+    gridGroup.clear();
+    const minRadius = getRs();
+    const maxRadius = getRs() * GRID_MAX_RADIUS_RS;
     const circleCount = 14;
     const radialLines = 24;
     const circleSegments = 96;
-    const Rs = 2.12;
-    const aStar = 0.82; //[cite: 2, 3, 4]
+    const Rs = getRs();
 
     function getGravityWarpY(r) {
         const safeR = Math.max(r, Rs);
@@ -492,20 +446,11 @@ function createSpacetimeGrid() {
     }
 
     function getFrameDragAngleOffset(r) {
-        return (aStar * 6.5) / Math.pow(r, 1.65);
+        return (state.spinParam * 6.5) / Math.pow(r, 1.65);
     }
 
-    const circleMaterial = new THREE.LineBasicMaterial({
-        color: 0x7b3fe4,
-        transparent: true,
-        opacity: 0.38
-    });
-
-    const innerCircleMaterial = new THREE.LineBasicMaterial({
-        color: 0xd94e34,
-        transparent: true,
-        opacity: 0.55
-    });
+    const circleMaterial = new THREE.LineBasicMaterial({ color: 0x7b3fe4, transparent: true, opacity: 0.38 });
+    const innerCircleMaterial = new THREE.LineBasicMaterial({ color: 0xd94e34, transparent: true, opacity: 0.55 });
 
     for (let c = 0; c < circleCount; c++) {
         const t = c / (circleCount - 1);
@@ -523,12 +468,7 @@ function createSpacetimeGrid() {
         gridGroup.add(new THREE.Line(geometry, mat));
     }
 
-    const radialMaterial = new THREE.LineBasicMaterial({
-        color: 0x9b4d96,
-        transparent: true,
-        opacity: 0.42
-    });
-
+    const radialMaterial = new THREE.LineBasicMaterial({ color: 0x9b4d96, transparent: true, opacity: 0.42 });
     const radialSteps = 60;
     for (let rIdx = 0; rIdx < radialLines; rIdx++) {
         const baseAngle = (rIdx / radialLines) * Math.PI * 2;
@@ -540,13 +480,7 @@ function createSpacetimeGrid() {
             const y = getGravityWarpY(radius);
             const twistedAngle = baseAngle + getFrameDragAngleOffset(radius);
 
-            points.push(
-                new THREE.Vector3(
-                    Math.cos(twistedAngle) * radius,
-                    y,
-                    Math.sin(twistedAngle) * radius
-                )
-            );
+            points.push(new THREE.Vector3(Math.cos(twistedAngle) * radius, y, Math.sin(twistedAngle) * radius));
         }
 
         const geometry = new THREE.BufferGeometry().setFromPoints(points);
@@ -558,11 +492,16 @@ const interactiveMarkerObjects = [];
 const billboardRings = [];
 
 function createScienceMarkers() {
+    markerGroup.clear();
+    interactiveMarkerObjects.length = 0;
+    billboardRings.length = 0;
+
+    const Rs = getRs();
     const markerConfigs = [
-        { id: 'event-horizon', position: new THREE.Vector3(0, 2.25, 0), color: 0xff9138 },
-        { id: 'photon-sphere', position: new THREE.Vector3(3.18, 0.35, 0.4), color: 0xffc46b },
-        { id: 'accretion-disk', position: new THREE.Vector3(-6.8, 0.45, 3.2), color: 0xff5733 },
-        { id: 'relativistic-jets', position: new THREE.Vector3(-0.65, 8.5, 0), color: 0x7b9eff }
+        { id: 'event-horizon', position: new THREE.Vector3(0, Rs * 1.06, 0), color: 0xff9138 },
+        { id: 'photon-sphere', position: new THREE.Vector3(Rs * 1.5, 0.35, 0.4), color: 0xffc46b },
+        { id: 'accretion-disk', position: new THREE.Vector3(-6.8 * (Rs / REFERENCE_RS), 0.45 * (Rs / REFERENCE_RS), 3.2 * (Rs / REFERENCE_RS)), color: 0xff5733 },
+        { id: 'relativistic-jets', position: new THREE.Vector3(-0.65, Rs * 4.0, 0), color: 0x7b9eff }
     ];
 
     markerConfigs.forEach((cfg) => {
@@ -583,14 +522,7 @@ function createScienceMarkers() {
         node.add(hitSphere);
 
         const ringGeo = new THREE.RingGeometry(0.32, 0.42, 32);
-        const ringMat = new THREE.MeshBasicMaterial({
-            color: cfg.color,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.85,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false
-        });
+        const ringMat = new THREE.MeshBasicMaterial({ color: cfg.color, side: THREE.DoubleSide, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
         const ringMesh = new THREE.Mesh(ringGeo, ringMat);
         ringMesh.userData = { markerId: cfg.id };
         node.add(ringMesh);
@@ -601,29 +533,31 @@ function createScienceMarkers() {
     });
 }
 
-// ============================================================================
-// GRAVITATIONAL WAVE CHIRP SYNTHESIZER (WEB AUDIO API)
-// ============================================================================
-let audioCtx = null;
+function rebuildBlackHoleScene() {
+    holeGroup.clear();
+    diskGroup.clear();
+    jetsGroup.clear();
+    createBlackHole();
+    createAccretionDisk();
+    createRelativisticJets();
+    createSpacetimeGrid();
+    createScienceMarkers();
+}
 
+// Feature 3: Gravitational Wave Chirp Audio Synthesizer
+let audioCtx = null;
 function playGravitationalWaveChirp() {
-    if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    if (audioCtx.state === 'suspended') {
-        audioCtx.resume();
-    }
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
 
     const now = audioCtx.currentTime;
     const duration = 2.4;
-
     const osc = audioCtx.createOscillator();
     const subOsc = audioCtx.createOscillator();
     const gainNode = audioCtx.createGain();
 
     osc.type = 'sine';
     subOsc.type = 'triangle';
-
     osc.frequency.setValueAtTime(38, now);
     osc.frequency.exponentialRampToValueAtTime(110, now + duration * 0.72);
     osc.frequency.exponentialRampToValueAtTime(480, now + duration * 0.94);
@@ -640,29 +574,22 @@ function playGravitationalWaveChirp() {
     osc.connect(gainNode);
     subOsc.connect(gainNode);
     gainNode.connect(audioCtx.destination);
-
-    osc.start(now);
-    subOsc.start(now);
-    osc.stop(now + duration);
-    subOsc.stop(now + duration);
+    osc.start(now); subOsc.start(now);
+    osc.stop(now + duration); subOsc.stop(now + duration);
 }
 
-// ============================================================================
-// INTERACTIVE TEST PARTICLE ORBITAL SANDBOX
-// ============================================================================
+// Interactive Test Particle Orbital Sandbox
 const testParticles = [];
 const maxTrailPoints = 90;
 
 function spawnTestParticle() {
-    const r = 5.5 + Math.random() * 7.0;
+    const Rs = getRs();
+    const minimumSpawnRadius = Math.max(5.5, Rs * 2.75);
+    const maximumSpawnRadius = Math.max(minimumSpawnRadius + 7.0, Rs * 6.0);
+    const r = minimumSpawnRadius + Math.random() * (maximumSpawnRadius - minimumSpawnRadius);
     const angle = Math.random() * Math.PI * 2;
-    const pos = new THREE.Vector3(
-        Math.cos(angle) * r,
-        (Math.random() - 0.5) * 0.8,
-        Math.sin(angle) * r
-    );
-
-    const GM = 28.0;
+    const pos = new THREE.Vector3(Math.cos(angle) * r, (Math.random() - 0.5) * 0.8, Math.sin(angle) * r);
+    const GM = 28.0 * (state.mass / 12.4);
     const circularSpeed = Math.sqrt(GM / r);
     const eccentricityFactor = 0.78 + Math.random() * 0.28;
     const tangent = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
@@ -676,27 +603,32 @@ function spawnTestParticle() {
 
     const trailPositions = new Float32Array(maxTrailPoints * 3);
     for (let i = 0; i < maxTrailPoints; i++) {
-        trailPositions[i * 3] = pos.x;
-        trailPositions[i * 3 + 1] = pos.y;
-        trailPositions[i * 3 + 2] = pos.z;
+        trailPositions[i * 3] = pos.x; trailPositions[i * 3 + 1] = pos.y; trailPositions[i * 3 + 2] = pos.z;
     }
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
-    const trailMat = new THREE.LineBasicMaterial({
-        color: 0x52f296,
-        transparent: true,
-        opacity: 0.65
-    });
+    const trailMat = new THREE.LineBasicMaterial({ color: 0x52f296, transparent: true, opacity: 0.65 });
     const trailLine = new THREE.Line(trailGeo, trailMat);
     sandboxGroup.add(trailLine);
 
     testParticles.push({ mesh, trailLine, pos, vel, age: 0 });
 }
 
+function removeTestParticle(index) {
+    const particle = testParticles[index];
+    sandboxGroup.remove(particle.mesh);
+    sandboxGroup.remove(particle.trailLine);
+    particle.mesh.geometry.dispose();
+    particle.mesh.material.dispose();
+    particle.trailLine.geometry.dispose();
+    particle.trailLine.material.dispose();
+    testParticles.splice(index, 1);
+}
+
 function updateTestParticles(delta) {
     const dt = Math.min(delta, 0.05) * Math.max(state.spinSpeed, 0.35);
-    const GM = 28.0;
-    const Rs = 2.12;
+    const GM = 28.0 * (state.mass / 12.4);
+    const Rs = getRs();
 
     for (let i = testParticles.length - 1; i >= 0; i--) {
         const p = testParticles[i];
@@ -704,11 +636,7 @@ function updateTestParticles(delta) {
         const r = p.pos.length();
 
         if (r <= Rs || r > 55 || p.age > 35) {
-            sandboxGroup.remove(p.mesh);
-            sandboxGroup.remove(p.trailLine);
-            p.mesh.geometry.dispose();
-            p.trailLine.geometry.dispose();
-            testParticles.splice(i, 1);
+            removeTestParticle(i);
             continue;
         }
 
@@ -719,7 +647,6 @@ function updateTestParticles(delta) {
         p.vel.addScaledVector(accel, dt);
         p.vel.multiplyScalar(1.0 - 0.015 * dt);
         p.pos.addScaledVector(p.vel, dt);
-
         p.mesh.position.copy(p.pos);
 
         const arr = p.trailLine.geometry.attributes.position.array;
@@ -728,21 +655,36 @@ function updateTestParticles(delta) {
             arr[k * 3 + 1] = arr[(k - 1) * 3 + 1];
             arr[k * 3 + 2] = arr[(k - 1) * 3 + 2];
         }
-        arr[0] = p.pos.x;
-        arr[1] = p.pos.y;
-        arr[2] = p.pos.z;
+        arr[0] = p.pos.x; arr[1] = p.pos.y; arr[2] = p.pos.z;
         p.trailLine.geometry.attributes.position.needsUpdate = true;
     }
 }
 
-// ============================================================================
-// UI CONTROLLERS & RAYCASTING
-// ============================================================================
+// UI & Raycasting Controllers
+const hudOverlay = document.querySelector('.hud-overlay');
+const hudToggleBtn = document.getElementById('hud-toggle-btn');
 const scienceCard = document.getElementById('science-card');
 const cardTitle = document.getElementById('card-title');
 const cardRadius = document.getElementById('card-radius');
 const cardDescription = document.getElementById('card-description');
 const closeCardBtn = document.getElementById('close-card-btn');
+
+function setHudVisibility(isVisible) {
+    hudOverlay.classList.toggle('hud-hidden', !isVisible);
+    hudToggleBtn.textContent = isVisible ? 'HIDE HUD' : 'SHOW HUD';
+    hudToggleBtn.setAttribute('aria-expanded', String(isVisible));
+    hudToggleBtn.setAttribute('aria-label', isVisible ? 'Hide interface panels' : 'Show interface panels');
+}
+
+hudToggleBtn.addEventListener('click', () => {
+    setHudVisibility(hudOverlay.classList.contains('hud-hidden'));
+});
+
+window.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setHudVisibility(hudOverlay.classList.contains('hud-hidden'));
+    }
+});
 
 function openInfoCard(markerId) {
     const info = SCIENCE_DATA[markerId];
@@ -753,71 +695,56 @@ function openInfoCard(markerId) {
     scienceCard.classList.remove('hidden');
 }
 
-function closeInfoCard() {
-    scienceCard.classList.add('hidden');
-}
-
+function closeInfoCard() { scienceCard.classList.add('hidden'); }
 closeCardBtn.addEventListener('click', closeInfoCard);
-
-window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeInfoCard();
-});
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeInfoCard(); });
 
 document.querySelectorAll('.legend-item').forEach((item) => {
-    item.addEventListener('click', () => {
-        openInfoCard(item.getAttribute('data-target'));
-    });
+    item.addEventListener('click', () => { openInfoCard(item.getAttribute('data-target')); });
 });
 
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let pointerDownPos = { x: 0, y: 0 };
 
-renderer.domElement.addEventListener('pointerdown', (e) => {
-    pointerDownPos = { x: e.clientX, y: e.clientY };
-});
-
+renderer.domElement.addEventListener('pointerdown', (e) => { pointerDownPos = { x: e.clientX, y: e.clientY }; });
 renderer.domElement.addEventListener('pointerup', (e) => {
     const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
     if (moveDist > 6 || !markerGroup.visible) return;
-
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-
     raycaster.setFromCamera(pointer, camera);
     const intersects = raycaster.intersectObjects(interactiveMarkerObjects, false);
-
     if (intersects.length > 0) {
         const hitMarkerId = intersects[0].object.userData.markerId;
         if (hitMarkerId) openInfoCard(hitMarkerId);
     }
 });
 
-renderer.domElement.addEventListener('pointermove', (e) => {
-    if (!markerGroup.visible) {
-        renderer.domElement.style.cursor = 'grab';
-        return;
-    }
-    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-
-    raycaster.setFromCamera(pointer, camera);
-    const intersects = raycaster.intersectObjects(interactiveMarkerObjects, false);
-    renderer.domElement.style.cursor = intersects.length > 0 ? 'pointer' : 'grab';
-});
-
+// UI Control bindings
 const toggleSpinBtn = document.getElementById('toggle-spin-btn');
 const resetViewBtn = document.getElementById('reset-view-btn');
 const spawnParticleBtn = document.getElementById('spawn-particle-btn');
 const chirpAudioBtn = document.getElementById('chirp-audio-btn');
+const modeOrbitBtn = document.getElementById('mode-orbit-btn');
+const modePhotonBtn = document.getElementById('mode-photon-btn');
+const modePlungeBtn = document.getElementById('mode-plunge-btn');
+
+const massSlider = document.getElementById('mass-slider');
+const massDisplay = document.getElementById('mass-value-display');
+const telemetryMass = document.getElementById('telemetry-mass');
+
+const spinParamSlider = document.getElementById('spin-param-slider');
+const spinParamDisplay = document.getElementById('spin-param-display');
+const telemetrySpin = document.getElementById('telemetry-spin');
+
 const spinSlider = document.getElementById('spin-slider');
 const spinValueDisplay = document.getElementById('spin-value-display');
 const toggleDiskCheckbox = document.getElementById('toggle-disk');
 const toggleGridCheckbox = document.getElementById('toggle-grid');
 const toggleMarkersCheckbox = document.getElementById('toggle-markers');
 const toggleJetsCheckbox = document.getElementById('toggle-jets');
-const toggleDopplerCheckbox = document.getElementById('toggle-doppler');
-const toggleBloomCheckbox = document.getElementById('toggle-bloom');
+const toggleLensingCheckbox = document.getElementById('toggle-lensing');
 
 toggleSpinBtn.addEventListener('click', () => {
     state.isSpinning = !state.isSpinning;
@@ -825,60 +752,54 @@ toggleSpinBtn.addEventListener('click', () => {
 });
 
 resetViewBtn.addEventListener('click', () => {
+    state.cameraMode = 'manual';
     camera.position.copy(DEFAULT_CAMERA_POS);
     controls.target.set(0, 0, 0);
     controls.update();
 });
 
-if (spawnParticleBtn) {
-    spawnParticleBtn.addEventListener('click', spawnTestParticle);
-}
+if (spawnParticleBtn) spawnParticleBtn.addEventListener('click', spawnTestParticle);
+if (chirpAudioBtn) chirpAudioBtn.addEventListener('click', playGravitationalWaveChirp);
 
-if (chirpAudioBtn) {
-    chirpAudioBtn.addEventListener('click', playGravitationalWaveChirp);
-}
+// Feature 4: Cinematic Tour Mode triggers
+modeOrbitBtn.addEventListener('click', () => { state.cameraMode = 'orbit'; });
+modePhotonBtn.addEventListener('click', () => { state.cameraMode = 'photon'; });
+modePlungeBtn.addEventListener('click', () => { state.cameraMode = 'plunge'; });
+
+massSlider.addEventListener('input', (e) => {
+    const previousRs = getRs();
+    state.mass = parseFloat(e.target.value);
+    massDisplay.textContent = `${state.mass.toFixed(1)} M☉`;
+    telemetryMass.textContent = state.mass.toFixed(1);
+    updateZoomLimits();
+    preserveMassFraming(previousRs);
+    for (let i = testParticles.length - 1; i >= 0; i--) {
+        if (testParticles[i].pos.length() <= getRs()) removeTestParticle(i);
+    }
+    rebuildBlackHoleScene();
+});
+
+spinParamSlider.addEventListener('input', (e) => {
+    state.spinParam = parseFloat(e.target.value);
+    spinParamDisplay.textContent = `${state.spinParam.toFixed(2)} a*`;
+    telemetrySpin.textContent = state.spinParam.toFixed(2);
+    rebuildBlackHoleScene();
+});
 
 spinSlider.addEventListener('input', (e) => {
     state.spinSpeed = parseFloat(e.target.value);
     spinValueDisplay.textContent = `${state.spinSpeed.toFixed(2)}x`;
 });
 
-toggleDiskCheckbox.addEventListener('change', (e) => {
-    diskGroup.visible = e.target.checked;
-});
+toggleDiskCheckbox.addEventListener('change', (e) => { diskGroup.visible = e.target.checked; });
+toggleGridCheckbox.addEventListener('change', (e) => { gridGroup.visible = e.target.checked; });
+toggleMarkersCheckbox.addEventListener('change', (e) => { markerGroup.visible = e.target.checked; });
+if (toggleJetsCheckbox) toggleJetsCheckbox.addEventListener('change', (e) => { jetsGroup.visible = e.target.checked; });
+if (toggleLensingCheckbox) toggleLensingCheckbox.addEventListener('change', (e) => { state.lensingEnabled = e.target.checked; });
 
-toggleGridCheckbox.addEventListener('change', (e) => {
-    gridGroup.visible = e.target.checked;
-});
-
-toggleMarkersCheckbox.addEventListener('change', (e) => {
-    markerGroup.visible = e.target.checked;
-});
-
-if (toggleJetsCheckbox) {
-    toggleJetsCheckbox.addEventListener('change', (e) => {
-        jetsGroup.visible = e.target.checked;
-    });
-}
-
-if (toggleDopplerCheckbox) {
-    toggleDopplerCheckbox.addEventListener('change', (e) => {
-        state.dopplerEnabled = e.target.checked;
-        const mainParticles = diskGroup.getObjectByName('accretionParticles');
-        applyDopplerBeaming(mainParticles ? mainParticles.rotation.y : 0);
-    });
-}
-
-if (toggleBloomCheckbox) {
-    toggleBloomCheckbox.addEventListener('change', (e) => {
-        state.bloomEnabled = e.target.checked;
-    });
-}
-
-// ============================================================================
-// INITIALIZE SCENE & ANIMATION LOOP
-// ============================================================================
+// Initialize scene
 createStarfield();
+updateZoomLimits();
 createBlackHole();
 createAccretionDisk();
 createRelativisticJets();
@@ -891,10 +812,10 @@ let elapsedTime = 0;
 let frameCount = 0;
 let fpsAccumulator = 0;
 const fpsCounterEl = document.getElementById('fps-counter');
+const telemetryDilation = document.getElementById('telemetry-dilation');
 
 function animate() {
     requestAnimationFrame(animate);
-
     const delta = clock.getDelta();
     elapsedTime += delta;
 
@@ -903,27 +824,51 @@ function animate() {
     if (fpsAccumulator >= 0.4) {
         const currentFps = Math.round(frameCount / fpsAccumulator);
         fpsCounterEl.textContent = Math.min(currentFps, 144);
-        frameCount = 0;
-        fpsAccumulator = 0;
+        frameCount = 0; fpsAccumulator = 0;
+    }
+
+    // Feature 3: Gravitational Time Dilation Calculation (t0 / tf = sqrt(1 - Rs/r))
+    const camDist = camera.position.length();
+    const Rs = getRs();
+    const timeDilationFactor = Math.sqrt(Math.max(1.0 - Rs / Math.max(camDist, Rs * 1.01), 0.0001));
+    telemetryDilation.textContent = timeDilationFactor.toFixed(3);
+
+    // Feature 4: Cinematic Tour Flight Modes handler
+    if (state.cameraMode !== 'manual') {
+        const targetPos = new THREE.Vector3();
+        const lookTarget = new THREE.Vector3(0, 0, 0);
+
+        if (state.cameraMode === 'orbit') {
+            const angle = elapsedTime * 0.4;
+            targetPos.set(Math.cos(angle) * 18, 5.0, Math.sin(angle) * 18);
+        } else if (state.cameraMode === 'photon') {
+            const angle = elapsedTime * 0.7;
+            const pRad = Rs * 1.5;
+            targetPos.set(Math.cos(angle) * (pRad + 1.2), 0.8, Math.sin(angle) * (pRad + 1.2));
+        } else if (state.cameraMode === 'plunge') {
+            // Smoothly fly camera straight toward the event horizon
+            const progress = (Math.sin(elapsedTime * 0.6) + 1) * 0.5; // oscillate near/through horizon
+            targetPos.set(0, 0.4, THREE.MathUtils.lerp(18, Rs * 0.95, progress));
+        }
+
+        camera.position.lerp(targetPos, 0.05);
+        controls.target.lerp(lookTarget, 0.05);
     }
 
     if (state.isSpinning && state.spinSpeed > 0) {
         const mainParticles = diskGroup.getObjectByName('accretionParticles');
         if (mainParticles) {
             mainParticles.rotation.y += delta * 0.48 * state.spinSpeed;
-            if (state.dopplerEnabled) {
-                applyDopplerBeaming(mainParticles.rotation.y);
-            }
+            applyDopplerBeaming(mainParticles.rotation.y);
         }
         gridGroup.rotation.y += delta * 0.05 * state.spinSpeed;
-
         updateRelativisticJets(delta, state.spinSpeed);
         updateTestParticles(delta);
     }
 
-    if (lensedEinsteinRing) {
-        lensedEinsteinRing.quaternion.copy(camera.quaternion);
-    }
+    updateGravitationalLensing();
+
+    if (lensedEinsteinRing) lensedEinsteinRing.quaternion.copy(camera.quaternion);
 
     billboardRings.forEach((ring, idx) => {
         ring.quaternion.copy(camera.quaternion);
@@ -932,19 +877,11 @@ function animate() {
     });
 
     controls.update();
-
-    if (state.bloomEnabled) {
-        composer.render();
-    } else {
-        renderer.render(scene, camera);
-    }
+    composer.render();
 }
 
 animate();
 
-// ============================================================================
-// WINDOW RESIZE HANDLER
-// ============================================================================
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();

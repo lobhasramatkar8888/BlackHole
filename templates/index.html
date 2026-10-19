@@ -11,7 +11,6 @@
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 
-    <!-- Three.js v0.160.0 Import Map (Includes Post-Processing Addons) -->
     <script type="importmap">
     {
         "imports": {
@@ -24,7 +23,7 @@
 <body>
     <div id="canvas-container"></div>
 
-    <main class="hud-overlay">
+    <main id="hud-overlay" class="hud-overlay">
         <header class="hud-top">
             <section class="hud-panel intro-panel">
                 <div class="panel-header-row">
@@ -36,7 +35,7 @@
                 </div>
                 <h1 class="main-title">Black Hole Explorer</h1>
                 <p class="intro-desc">
-                    Advanced relativistic simulation featuring Doppler beaming, post-processing bloom, gravitational wave audio synthesis, and interactive test particle orbital dynamics.
+                    Fully interactive relativistic simulation featuring live mass/spin controls, starfield lensing, gravitational time dilation, and cinematic flyby modes.
                 </p>
             </section>
 
@@ -52,11 +51,15 @@
                     </div>
                     <div class="telemetry-item">
                         <span class="telemetry-key">ESTIMATED MASS</span>
-                        <span class="telemetry-val">12.4 M☉</span>
+                        <span class="telemetry-val"><span id="telemetry-mass">12.4</span> M☉</span>
                     </div>
                     <div class="telemetry-item">
                         <span class="telemetry-key">SPIN PARAMETER</span>
-                        <span class="telemetry-val">0.82 a*</span>
+                        <span class="telemetry-val"><span id="telemetry-spin">0.82</span> a*</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-key">TIME DILATION (t₀/t_f)</span>
+                        <span class="telemetry-val accent-text" id="telemetry-dilation">0.948</span>
                     </div>
                     <div class="telemetry-item">
                         <span class="telemetry-key">FRAME RATE</span>
@@ -90,10 +93,36 @@
                     <button id="reset-view-btn" class="hud-btn">RESET VIEW</button>
                 </div>
 
-                <!-- Step 2 & Step 3 Buttons: Audio Chirp & Orbital Sandbox -->
-                <div class="button-row" style="margin-top: 0; margin-bottom: 12px;">
+                <div class="button-row" style="margin-top: 0; margin-bottom: 8px;">
                     <button id="spawn-particle-btn" class="hud-btn" title="Drop a test mass into orbit">SPAWN PARTICLE</button>
                     <button id="chirp-audio-btn" class="hud-btn" title="Synthesize LIGO Gravitational Wave Chirp">PLAY CHIRP 🔊</button>
+                </div>
+
+                <!-- Cinematic Flight Modes -->
+                <div class="panel-header-row" style="margin-top: 8px; margin-bottom: 4px;">
+                    <span class="control-label">CINEMATIC TOUR MODES</span>
+                </div>
+                <div class="button-row" style="grid-template-columns: repeat(3, 1fr); margin-bottom: 10px;">
+                    <button id="mode-orbit-btn" class="hud-btn" style="font-size: 0.65rem;">ORBIT</button>
+                    <button id="mode-photon-btn" class="hud-btn" style="font-size: 0.65rem;">PHOTON</button>
+                    <button id="mode-plunge-btn" class="hud-btn" style="font-size: 0.65rem; color: #ff5733; border-color: rgba(217,56,58,0.4);">PLUNGE</button>
+                </div>
+
+                <!-- Feature 1: Dynamic Mass & Spin Sliders -->
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="mass-slider" class="control-label">BLACK HOLE MASS (M☉)</label>
+                        <span id="mass-value-display" class="mono-readout">12.4 M☉</span>
+                    </div>
+                    <input type="range" id="mass-slider" min="4" max="40" step="0.5" value="12.4">
+                </div>
+
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="spin-param-slider" class="control-label">KERR SPIN PARAMETER (a*)</label>
+                        <span id="spin-param-display" class="mono-readout">0.82 a*</span>
+                    </div>
+                    <input type="range" id="spin-param-slider" min="0" max="0.95" step="0.01" value="0.82">
                 </div>
 
                 <div class="slider-group">
@@ -126,14 +155,9 @@
                         <span class="toggle-text">RELATIVISTIC JETS</span>
                     </label>
                     <label class="toggle-row">
-                        <input type="checkbox" id="toggle-doppler" checked>
+                        <input type="checkbox" id="toggle-lensing" checked>
                         <span class="toggle-switch"></span>
-                        <span class="toggle-text">DOPPLER BEAMING</span>
-                    </label>
-                    <label class="toggle-row">
-                        <input type="checkbox" id="toggle-bloom" checked>
-                        <span class="toggle-switch"></span>
-                        <span class="toggle-text">OPTICAL BLOOM</span>
+                        <span class="toggle-text">STARFIELD LENSING</span>
                     </label>
                 </div>
             </section>
@@ -183,6 +207,11 @@
             </section>
         </footer>
     </main>
+
+    <button id="hud-toggle-btn" class="hud-toggle-btn" type="button"
+        aria-controls="hud-overlay" aria-expanded="true">
+        HIDE HUD
+    </button>
 
     <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
