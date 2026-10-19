@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Black Hole Explorer // Gravitational Physics Lab</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,400;0,500;1,400&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+
+    <!-- Three.js v0.160.0 Import Map (Includes Post-Processing Addons) -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <main class="hud-overlay">
+        <header class="hud-top">
+            <section class="hud-panel intro-panel">
+                <div class="panel-header-row">
+                    <span class="lab-tag">GRAVITATIONAL PHYSICS LAB // 01</span>
+                    <span class="status-badge">
+                        <span class="pulse-dot"></span>
+                        SIMULATION ONLINE
+                    </span>
+                </div>
+                <h1 class="main-title">Black Hole Explorer</h1>
+                <p class="intro-desc">
+                    Advanced relativistic simulation featuring Doppler beaming, post-processing bloom, gravitational wave audio synthesis, and interactive test particle orbital dynamics.
+                </p>
+            </section>
+
+            <section class="hud-panel telemetry-panel">
+                <div class="panel-header-row">
+                    <span class="section-label">LIVE TELEMETRY</span>
+                    <span class="telemetry-live-indicator">ACTIVE FEED</span>
+                </div>
+                <div class="telemetry-grid">
+                    <div class="telemetry-item">
+                        <span class="telemetry-key">OBJECT CLASS</span>
+                        <span class="telemetry-val">Stellar Mass</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-key">ESTIMATED MASS</span>
+                        <span class="telemetry-val">12.4 M☉</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-key">SPIN PARAMETER</span>
+                        <span class="telemetry-val">0.82 a*</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-key">FRAME RATE</span>
+                        <span class="telemetry-val accent-text"><span id="fps-counter">60</span> FPS</span>
+                    </div>
+                </div>
+            </section>
+        </header>
+
+        <aside id="science-card" class="hud-panel science-card hidden" aria-live="polite">
+            <div class="card-top-bar">
+                <span class="section-label">MARKER TELEMETRY // INSPECTION</span>
+                <button id="close-card-btn" class="icon-close-btn" title="Close inspection card" aria-label="Close">✕</button>
+            </div>
+            <h2 id="card-title" class="card-title">Event Horizon</h2>
+            <div class="card-metric">
+                <span class="metric-label">RELATIVE RADIUS</span>
+                <span id="card-radius" class="metric-value">~ 1.0 Rₛ</span>
+            </div>
+            <p id="card-description" class="card-description"></p>
+        </aside>
+
+        <footer class="hud-bottom">
+            <section class="hud-panel controls-panel">
+                <div class="panel-header-row">
+                    <span class="section-label">SIMULATION CONTROLS</span>
+                </div>
+
+                <div class="button-row">
+                    <button id="toggle-spin-btn" class="hud-btn primary-btn">PAUSE SPIN</button>
+                    <button id="reset-view-btn" class="hud-btn">RESET VIEW</button>
+                </div>
+
+                <!-- Step 2 & Step 3 Buttons: Audio Chirp & Orbital Sandbox -->
+                <div class="button-row" style="margin-top: 0; margin-bottom: 12px;">
+                    <button id="spawn-particle-btn" class="hud-btn" title="Drop a test mass into orbit">SPAWN PARTICLE</button>
+                    <button id="chirp-audio-btn" class="hud-btn" title="Synthesize LIGO Gravitational Wave Chirp">PLAY CHIRP 🔊</button>
+                </div>
+
+                <div class="slider-group">
+                    <div class="slider-header">
+                        <label for="spin-slider" class="control-label">SPIN RATE MULTIPLIER</label>
+                        <span id="spin-value-display" class="mono-readout">1.00x</span>
+                    </div>
+                    <input type="range" id="spin-slider" min="0" max="3" step="0.05" value="1">
+                </div>
+
+                <div class="toggles-group">
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-disk" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">ACCRETION DISK</span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-grid" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">SPACETIME GRID</span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-markers" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">SCIENCE MARKERS</span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-jets" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">RELATIVISTIC JETS</span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-doppler" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">DOPPLER BEAMING</span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" id="toggle-bloom" checked>
+                        <span class="toggle-switch"></span>
+                        <span class="toggle-text">OPTICAL BLOOM</span>
+                    </label>
+                </div>
+            </section>
+
+            <div class="hud-panel nav-hint-bar">
+                <span class="hint-item"><strong>DRAG</strong> TO ORBIT</span>
+                <span class="hint-sep">//</span>
+                <span class="hint-item"><strong>SCROLL</strong> TO ZOOM</span>
+                <span class="hint-sep">//</span>
+                <span class="hint-item"><strong>CLICK MARKERS</strong> TO INSPECT</span>
+            </div>
+
+            <section class="hud-panel legend-panel">
+                <div class="panel-header-row">
+                    <span class="section-label">ANATOMY LEGEND</span>
+                </div>
+                <ul class="legend-list">
+                    <li class="legend-item" data-target="event-horizon">
+                        <span class="legend-dot dot-horizon"></span>
+                        <div class="legend-content">
+                            <span class="legend-title">Event Horizon (1.0 Rₛ)</span>
+                            <span class="legend-sub">Gravitational boundary of no return where escape velocity equals light speed.</span>
+                        </div>
+                    </li>
+                    <li class="legend-item" data-target="photon-sphere">
+                        <span class="legend-dot dot-photon"></span>
+                        <div class="legend-content">
+                            <span class="legend-title">Photon Sphere (1.5 Rₛ)</span>
+                            <span class="legend-sub">Unstable orbital shell where extreme curvature bends photons into rings.</span>
+                        </div>
+                    </li>
+                    <li class="legend-item" data-target="accretion-disk">
+                        <span class="legend-dot dot-disk"></span>
+                        <div class="legend-content">
+                            <span class="legend-title">Accretion Disk (2.6–10 Rₛ)</span>
+                            <span class="legend-sub">Superheated relativistic plasma spiraling inward and radiating X-rays.</span>
+                        </div>
+                    </li>
+                    <li class="legend-item" data-target="relativistic-jets">
+                        <span class="legend-dot" style="background: #7b9eff; box-shadow: 0 0 8px #7b9eff;"></span>
+                        <div class="legend-content">
+                            <span class="legend-title">Relativistic Jets (Pole Axis)</span>
+                            <span class="legend-sub">Collimated beams of ionized matter accelerated along magnetic field lines.</span>
+                        </div>
+                    </li>
+                </ul>
+            </section>
+        </footer>
+    </main>
+
+    <script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>
