@@ -101,10 +101,15 @@ function getRs() {
 }
 
 const REFERENCE_RS = 2.12;
+const REFERENCE_GM = 28.0;
 const DISK_INNER_RS = 3.6 / REFERENCE_RS;
 const DISK_OUTER_RS = 14.5 / REFERENCE_RS;
 const JET_MAX_HEIGHT_RS = 20.0 / REFERENCE_RS;
 const GRID_MAX_RADIUS_RS = 22.0 / REFERENCE_RS;
+
+function getGravitationalParameter() {
+    return REFERENCE_GM * (state.mass / 12.4);
+}
 
 function updateZoomLimits() {
     controls.minDistance = Math.max(5.5, getRs() * 2.2);
@@ -191,6 +196,7 @@ let diskGeometryRef = null;
 let diskBaseColors = null;
 let diskAngles = null;
 let diskRadii = null;
+let diskHeights = null;
 
 function createAccretionDisk() {
     const particleCount = 14000;
@@ -202,6 +208,7 @@ function createAccretionDisk() {
     diskBaseColors = new Float32Array(particleCount * 3);
     diskAngles = new Float32Array(particleCount);
     diskRadii = new Float32Array(particleCount);
+    diskHeights = new Float32Array(particleCount);
 
     const colorInner = new THREE.Color(0xfff3b0);
     const colorMid = new THREE.Color(0xff8c2b);
@@ -215,6 +222,7 @@ function createAccretionDisk() {
 
         diskAngles[i] = angle;
         diskRadii[i] = radius;
+        diskHeights[i] = verticalSpread;
 
         positions[i * 3] = Math.cos(angle) * radius;
         positions[i * 3 + 1] = verticalSpread;
@@ -267,7 +275,33 @@ function applyDopplerBeaming(rotationAngle) {
         colArray[idx + 1] = Math.min(diskBaseColors[idx + 1] * Math.pow(boost, 1.25), 1.0);
         colArray[idx + 2] = Math.min(diskBaseColors[idx + 2] * Math.pow(boost, 1.8) + (approachFactor > 0 ? approachFactor * 0.18 * speedWeight : 0), 1.0);
     }
+
     colAttr.needsUpdate = true;
+}
+
+function updateAccretionDisk(delta) {
+    if (!diskGeometryRef || !diskAngles || !diskRadii || !diskHeights) return;
+
+    const positions = diskGeometryRef.attributes.position.array;
+    const gravitationalParameter = getGravitationalParameter();
+    const referenceRadius = REFERENCE_RS * DISK_INNER_RS;
+
+    for (let i = 0; i < diskAngles.length; i++) {
+        const radius = diskRadii[i];
+        const angularSpeed = 0.48 * Math.sqrt(
+            (gravitationalParameter / Math.pow(radius, 3)) /
+            (REFERENCE_GM / Math.pow(referenceRadius, 3))
+        );
+        diskAngles[i] += angularSpeed * delta * state.spinSpeed;
+
+        const idx = i * 3;
+        positions[idx] = Math.cos(diskAngles[i]) * radius;
+        positions[idx + 1] = diskHeights[i];
+        positions[idx + 2] = Math.sin(diskAngles[i]) * radius;
+    }
+
+    diskGeometryRef.attributes.position.needsUpdate = true;
+    applyDopplerBeaming(0);
 }
 
 let jetGeometryRef = null;
@@ -589,7 +623,7 @@ function spawnTestParticle() {
     const r = minimumSpawnRadius + Math.random() * (maximumSpawnRadius - minimumSpawnRadius);
     const angle = Math.random() * Math.PI * 2;
     const pos = new THREE.Vector3(Math.cos(angle) * r, (Math.random() - 0.5) * 0.8, Math.sin(angle) * r);
-    const GM = 28.0 * (state.mass / 12.4);
+    const GM = getGravitationalParameter();
     const circularSpeed = Math.sqrt(GM / r);
     const eccentricityFactor = 0.78 + Math.random() * 0.28;
     const tangent = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
@@ -627,26 +661,30 @@ function removeTestParticle(index) {
 
 function updateTestParticles(delta) {
     const dt = Math.min(delta, 0.05) * Math.max(state.spinSpeed, 0.35);
-    const GM = 28.0 * (state.mass / 12.4);
+    const GM = getGravitationalParameter();
     const Rs = getRs();
 
     for (let i = testParticles.length - 1; i >= 0; i--) {
         const p = testParticles[i];
         p.age += dt;
-        const r = p.pos.length();
-
-        if (r <= Rs || r > 55 || p.age > 35) {
+        if (p.pos.length() <= Rs || p.pos.length() > 55 || p.age > 35) {
             removeTestParticle(i);
             continue;
         }
 
-        const effectiveR = Math.max(r - Rs * 0.65, 0.8);
-        const accelMag = -GM / (effectiveR * effectiveR);
-        const accel = p.pos.clone().normalize().multiplyScalar(accelMag);
-
-        p.vel.addScaledVector(accel, dt);
-        p.vel.multiplyScalar(1.0 - 0.015 * dt);
+        const effectiveR = Math.max(p.pos.length() - Rs * 0.65, 0.8);
+        const initialAcceleration = p.pos.clone().normalize().multiplyScalar(-GM / (effectiveR * effectiveR));
+        p.vel.addScaledVector(initialAcceleration, dt * 0.5);
         p.pos.addScaledVector(p.vel, dt);
+
+        if (p.pos.length() <= Rs || p.pos.length() > 55) {
+            removeTestParticle(i);
+            continue;
+        }
+
+        const nextEffectiveR = Math.max(p.pos.length() - Rs * 0.65, 0.8);
+        const finalAcceleration = p.pos.clone().normalize().multiplyScalar(-GM / (nextEffectiveR * nextEffectiveR));
+        p.vel.addScaledVector(finalAcceleration, dt * 0.5);
         p.mesh.position.copy(p.pos);
 
         const arr = p.trailLine.geometry.attributes.position.array;
@@ -812,6 +850,7 @@ let elapsedTime = 0;
 let frameCount = 0;
 let fpsAccumulator = 0;
 const fpsCounterEl = document.getElementById('fps-counter');
+const testParticleCountEl = document.getElementById('test-particle-count');
 const telemetryDilation = document.getElementById('telemetry-dilation');
 
 function animate() {
@@ -832,6 +871,7 @@ function animate() {
     const Rs = getRs();
     const timeDilationFactor = Math.sqrt(Math.max(1.0 - Rs / Math.max(camDist, Rs * 1.01), 0.0001));
     telemetryDilation.textContent = timeDilationFactor.toFixed(3);
+    testParticleCountEl.textContent = String(testParticles.length);
 
     // Feature 4: Cinematic Tour Flight Modes handler
     if (state.cameraMode !== 'manual') {
@@ -858,8 +898,7 @@ function animate() {
     if (state.isSpinning && state.spinSpeed > 0) {
         const mainParticles = diskGroup.getObjectByName('accretionParticles');
         if (mainParticles) {
-            mainParticles.rotation.y += delta * 0.48 * state.spinSpeed;
-            applyDopplerBeaming(mainParticles.rotation.y);
+            updateAccretionDisk(delta);
         }
         gridGroup.rotation.y += delta * 0.05 * state.spinSpeed;
         updateRelativisticJets(delta, state.spinSpeed);
