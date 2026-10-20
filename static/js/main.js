@@ -859,7 +859,7 @@ function playGravitationalWaveChirp() {
 
 // Interactive Test Particle Orbital Sandbox
 const testParticles = [];
-const maxTrailPoints = 90;
+const maxTrailPoints = 420;
 
 function spawnTestParticle() {
     const Rs = getRs();
@@ -874,7 +874,7 @@ function spawnTestParticle() {
     const eccentricityFactor = 0.78 + Math.random() * 0.28;
     const tangent = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle));
     const vel = tangent.multiplyScalar(circularSpeed * eccentricityFactor);
-    const sphereGeo = new THREE.SphereGeometry(0.16, 16, 16);
+    const sphereGeo = new THREE.SphereGeometry(0.08, 16, 16);
     const sphereMat = new THREE.MeshBasicMaterial({ color: 0x52f296, transparent: true, opacity: 1 });
     const mesh = new THREE.Mesh(sphereGeo, sphereMat);
     mesh.position.copy(pos);
@@ -886,7 +886,13 @@ function spawnTestParticle() {
     }
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
-    const trailMat = new THREE.LineBasicMaterial({ color: 0x52f296, transparent: true, opacity: 0.65 });
+    const trailMat = new THREE.LineBasicMaterial({
+        color: 0x8affbd,
+        transparent: true,
+        opacity: 1.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    });
     const trailLine = new THREE.Line(trailGeo, trailMat);
     sandboxGroup.add(trailLine);
 
@@ -1074,7 +1080,7 @@ function updateParticleRedshift(particle, Rs) {
     const blue = 0.16 + redshiftFactor * 0.68;
     particle.mesh.material.color.setRGB(red, green, blue);
     particle.mesh.material.opacity = THREE.MathUtils.clamp(0.18 + redshiftFactor * 0.82, 0.18, 1);
-    particle.trailLine.material.opacity = THREE.MathUtils.clamp(0.12 + redshiftFactor * 0.53, 0.12, 0.65);
+    particle.trailLine.material.opacity = THREE.MathUtils.clamp(0.2 + redshiftFactor * 0.65, 0.2, 0.85);
 }
 
 // UI & Raycasting Controllers

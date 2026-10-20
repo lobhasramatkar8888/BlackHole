@@ -85,6 +85,19 @@ html, body {
     border-color: var(--accent-orange);
 }
 
+.copyright-footer {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    z-index: 12;
+    transform: translateX(-50%);
+    color: rgba(242, 245, 250, 0.62);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.05em;
+    pointer-events: none;
+}
+
 /* Glassmorphism Panel Base */
 .hud-panel {
     pointer-events: auto;
@@ -625,5 +638,9 @@ input[type="range"]::-moz-range-thumb {
         justify-content: center;
         flex-wrap: wrap;
         text-align: center;
+    }
+
+    .copyright-footer {
+        bottom: 8px;
     }
 }
