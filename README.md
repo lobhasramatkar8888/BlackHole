@@ -4,6 +4,12 @@ Black Hole Explorer is an interactive browser visualization for exploring black-
 
 The project is designed as an educational and visual physics laboratory. It uses relativistic equations and conserved quantities where practical, but it is not a complete general-relativistic magnetohydrodynamics simulation of real accretion-disk plasma.
 
+## Preview
+
+Animated simulation view with the HUD hidden:
+
+![Black Hole Explorer simulation](./black-hole.gif)
+
 ## Features
 
 ### Interactive black-hole scene
