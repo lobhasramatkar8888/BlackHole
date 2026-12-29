@@ -1,5 +1,7 @@
 # Black Hole Explorer
 
+**Live demo:** [Explore Black Hole Explorer](https://blackhole-qepj.onrender.com/)
+
 Black Hole Explorer is an interactive browser visualization for exploring black-hole geometry, accretion-disk motion, relativistic lensing, and test-particle trajectories. It combines a Flask server, a Three.js/WebGL front end, shared JavaScript physics helpers, and automated numerical tests.
 
 The project is designed as an educational and visual physics laboratory. It uses relativistic equations and conserved quantities where practical, but it is not a complete general-relativistic magnetohydrodynamics simulation of real accretion-disk plasma.
